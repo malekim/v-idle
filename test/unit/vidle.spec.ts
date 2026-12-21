@@ -266,3 +266,150 @@ describe('Test events', () => {
     }
   })
 })
+
+describe('Test suspended page', () => {
+  // Browsers suspend timers when the page is hidden (locked phone,
+  // background tab). It is simulated by moving the system time
+  // forward without executing any timers.
+  const suspend = (ms: number) => clock.setSystemTime(Date.now() + ms)
+
+  const setVisibilityState = (state: string) => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => state,
+    })
+  }
+
+  afterEach(() => {
+    setVisibilityState('visible')
+  })
+
+  test('Idle on first tick after suspension', async () => {
+    const wrapper = mount(Vidle, {
+      propsData: {
+        duration: 60,
+      },
+    })
+    await advanceClock(10000)
+    expect(wrapper.element.innerHTML).toBe('00:50')
+    // 10 minutes without timers
+    suspend(10 * 60 * 1000)
+    expect(wrapper.emitted().idle).toBeFalsy()
+    await advanceClock(1000)
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    expect(wrapper.element.innerHTML).toBe('00:00')
+    // idle is emitted only once
+    await advanceClock(120000)
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  test('Idle when page becomes visible', async () => {
+    const wrapper = mount(Vidle, {
+      propsData: {
+        duration: 60,
+      },
+    })
+    await advanceClock(10000)
+    suspend(10 * 60 * 1000)
+    setVisibilityState('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(wrapper.emitted().idle).toBeFalsy()
+    setVisibilityState('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    // idle is emitted only once
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advanceClock(5000)
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.element.innerHTML).toBe('00:00')
+    wrapper.unmount()
+  })
+
+  test('Idle on pageshow', async () => {
+    const wrapper = mount(Vidle, {
+      propsData: {
+        duration: 60,
+      },
+    })
+    await advanceClock(10000)
+    // time did not pass yet
+    window.dispatchEvent(new Event('pageshow'))
+    expect(wrapper.emitted().idle).toBeFalsy()
+    suspend(10 * 60 * 1000)
+    window.dispatchEvent(new Event('pageshow'))
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  test('No idle before countdown is started', async () => {
+    const wrapper = mount(Vidle, {
+      propsData: {
+        duration: 60,
+        wait: 30,
+      },
+    })
+    await advanceClock(1000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('pageshow'))
+    expect(wrapper.emitted().idle).toBeFalsy()
+    wrapper.unmount()
+  })
+
+  test('Activity after suspension does not refresh timer', async () => {
+    const wrapper = mount(Vidle, {
+      attachTo: document.body,
+      propsData: {
+        duration: 60,
+      },
+    })
+    await advanceClock(10000)
+    suspend(10 * 60 * 1000)
+    await wrapper.trigger('mousemove')
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    expect(wrapper.emitted().refresh).toBeFalsy()
+    // next activity starts the countdown again
+    await wrapper.trigger('mousemove')
+    expect(wrapper.emitted().refresh).toHaveLength(1)
+    await advanceClock(1000)
+    expect(wrapper.element.innerHTML).toBe('00:59')
+    await advanceClock(59000)
+    expect(wrapper.emitted().idle).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  test('Loop after suspension', async () => {
+    const wrapper = mount(Vidle, {
+      propsData: {
+        duration: 60,
+        loop: true,
+        reminders: [0],
+      },
+    })
+    await advanceClock(10000)
+    suspend(10 * 60 * 1000)
+    await advanceClock(1000)
+    expect(wrapper.emitted().idle).toHaveLength(1)
+    // time passed during suspension, so reminder is skipped
+    expect(wrapper.emitted().remind).toBeFalsy()
+    expect(wrapper.element.innerHTML).toBe('00:00')
+    await advanceClock(1000)
+    expect(wrapper.element.innerHTML).toBe('01:00')
+    wrapper.unmount()
+  })
+
+  test('No listeners after unmount', async () => {
+    const wrapper = mount(Vidle, {
+      propsData: {
+        duration: 60,
+      },
+    })
+    await advanceClock(10000)
+    wrapper.unmount()
+    suspend(10 * 60 * 1000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('pageshow'))
+    expect(wrapper.emitted().idle).toBeFalsy()
+  })
+})

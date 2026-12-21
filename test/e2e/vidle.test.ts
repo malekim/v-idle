@@ -61,3 +61,44 @@ test('Simulate synchronization', async ({ browser }) => {
   await firstTab.close()
   await secondTab.close()
 })
+
+test('Idle after page was suspended', async ({ page }) => {
+  // Browsers do not execute timers when the page is suspended
+  // (locked phone, background tab). Simulate it by skipping
+  // interval callbacks while the real time is still passing.
+  await page.addInitScript(() => {
+    const originalSetInterval = window.setInterval.bind(window)
+    Object.assign(window, {
+      suspended: false,
+      setInterval: (handler: () => void, timeout?: number) =>
+        originalSetInterval(() => {
+          if (!(window as unknown as { suspended: boolean }).suspended) {
+            handler()
+          }
+        }, timeout),
+    })
+  })
+
+  const errorLog: string[] = []
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errorLog.push(msg.text())
+    }
+  })
+  await page.goto('/')
+  const vidleDiv = page.locator('div.v-idle')
+  await expect(vidleDiv).toHaveText('00:05')
+  await page.waitForTimeout(2000)
+
+  // suspend the page for longer than the remaining time
+  await page.evaluate(() => Object.assign(window, { suspended: true }))
+  await page.waitForTimeout(6000)
+  expect(errorLog).not.toContain('idle_log')
+
+  // idle should be emitted right after the page is resumed
+  await page.evaluate(() => Object.assign(window, { suspended: false }))
+  await expect.poll(() => errorLog, { timeout: 3000 }).toContain('idle_log')
+  await expect(vidleDiv).toHaveText('00:00')
+  await page.waitForTimeout(2000)
+  expect(errorLog.filter((log) => log === 'idle_log').length).toBe(1)
+})
