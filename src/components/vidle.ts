@@ -47,13 +47,16 @@ export default defineComponent({
   },
   setup: (props, { emit }) => {
     const display: Ref<string> = ref('')
-    const timer: Ref<number | undefined> = ref(undefined)
     const start: Ref<number> = ref(0)
     const counter: Ref<number | undefined> = ref(undefined)
     const diff: Ref<number> = ref(0)
     const minutes: Ref<string> = ref('')
     const seconds: Ref<string> = ref('')
     const broadcastChannel: Ref<BroadcastChannel | undefined> = ref(undefined)
+    // true when the countdown has started (after "wait" seconds)
+    const isStarted: Ref<boolean> = ref(false)
+    // true when "idle" was emitted and the countdown is stopped
+    const isIdle: Ref<boolean> = ref(false)
 
     const isSyncEnabled: boolean =
       props.syncKey.length > 0 &&
@@ -68,16 +71,25 @@ export default defineComponent({
       }
     }
 
+    // The countdown is based on the wall clock, not on the number of
+    // executed ticks. Browsers throttle or suspend timers when the page
+    // is hidden (background tab, locked phone), so after the page is
+    // resumed much more time than "duration" could have passed.
+    const isOverdue = (): boolean =>
+      isStarted.value &&
+      !isIdle.value &&
+      Date.now() - start.value >= props.duration * 1000
+
     const setDisplay = () => {
-      // seconds since start
+      // seconds left
       diff.value = props.duration - (((Date.now() - start.value) / 1000) | 0)
 
-      if (diff.value < 0 && !props.loop) {
-        clearInterval(timer.value)
-        clearInterval(counter.value)
-        return
+      if (diff.value < 0) {
+        // more time than duration has passed, so there is nothing to remind
+        diff.value = 0
+      } else {
+        shouldRemind()
       }
-      shouldRemind()
 
       // bitwise OR to handle parseInt
       const minute = (diff.value / 60) | 0
@@ -92,10 +104,30 @@ export default defineComponent({
     const countdown = () => {
       setDisplay()
 
-      if (diff.value <= 0 && props.loop) {
-        // add second to start at the full duration
-        // for instance 05:00, not 04:59
-        start.value = Date.now() + 1000
+      if (diff.value <= 0) {
+        idle()
+        if (props.loop) {
+          // add second to start at the full duration
+          // for instance 05:00, not 04:59
+          start.value = Date.now() + 1000
+        } else {
+          isIdle.value = true
+          clearInterval(counter.value)
+        }
+      }
+    }
+
+    // emit "idle" immediately if the time passed
+    // when the timers were not running
+    const checkOverdue = () => {
+      if (isOverdue()) {
+        countdown()
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkOverdue()
       }
     }
 
@@ -108,11 +140,16 @@ export default defineComponent({
     }
 
     const setTimer = () => {
-      timer.value = window.setInterval(idle, props.duration * 1000)
       counter.value = window.setInterval(countdown, 1000)
     }
 
     const clearEvent = (event: Event) => {
+      // activity after the time passed must not refresh the timer
+      // in case when "idle" was not emitted yet
+      if (isOverdue()) {
+        countdown()
+        return
+      }
       const clearEvent: ClearEvent = {
         type: event.type,
         key: event instanceof KeyboardEvent ? event.key : undefined,
@@ -126,11 +163,11 @@ export default defineComponent({
 
     const clearTimer = (clearEvent: ClearEvent) => {
       emit('refresh', clearEvent)
-      clearInterval(timer.value)
       clearInterval(counter.value)
       setDisplay()
       start.value = Date.now()
       diff.value = 0
+      isIdle.value = false
       setTimer()
     }
 
@@ -156,22 +193,26 @@ export default defineComponent({
       }
       setTimeout(() => {
         start.value = Date.now()
+        isStarted.value = true
         setDisplay()
         nextTick(() => {
           setTimer()
           for (let i = props.events.length - 1; i >= 0; i -= 1) {
             window.addEventListener(props.events[i], clearEvent)
           }
+          document.addEventListener('visibilitychange', onVisibilityChange)
+          window.addEventListener('pageshow', checkOverdue)
         })
       }, props.wait * 1000)
     })
 
     onBeforeUnmount(() => {
-      clearInterval(timer.value)
       clearInterval(counter.value)
       for (let i = props.events.length - 1; i >= 0; i -= 1) {
         window.removeEventListener(props.events[i], clearEvent)
       }
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pageshow', checkOverdue)
     })
 
     return {
